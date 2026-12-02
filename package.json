@@ -1,0 +1,17 @@
+{
+  "name": "appstore-connect-cli",
+  "version": "1.0.0",
+  "description": "按功能使用 Apple App Store Connect API 的命令行工具",
+  "type": "module",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/JinjunHan/appstore-connect-cli.git" },
+  "homepage": "https://github.com/JinjunHan/appstore-connect-cli",
+  "engines": { "node": ">=22" },
+  "bin": { "appstore-connect-cli": "./bin/appstore-connect-cli.js" },
+  "files": ["bin", "lib", "data", "scripts", "skills", "README.md"],
+  "scripts": {
+    "postinstall": "node scripts/register-skill.mjs",
+    "start": "node bin/appstore-connect-cli.js",
+    "test": "node --test"
+  }
+}

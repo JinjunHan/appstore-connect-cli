@@ -1,0 +1,25 @@
+# Local machine and package artifacts
+.DS_Store
+node_modules/
+*.tgz
+*.log
+.npmrc
+.env
+.env.*
+.asc-spec/
+.input-test-*/
+test/.*/
+
+# Signing keys and local App Store Connect credentials
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.keychain
+*.keychain-db
+*.mobileprovision
+credentials.json
+
+# Downloads produced by the report examples
+*.tsv.gz

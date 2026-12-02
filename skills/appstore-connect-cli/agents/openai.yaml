@@ -1,0 +1,4 @@
+interface:
+  display_name: "App Store Connect CLI"
+  short_description: "通过命令行查询和管理 App Store Connect 资源、测试分发与报表。"
+  default_prompt: "使用 $appstore-connect-cli 按 Bundle ID 查找我的 App，并列出最近一次上传的构建。"

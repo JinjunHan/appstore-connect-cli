@@ -187,3 +187,7 @@ node scripts/generate-catalog.mjs             # 下载并重新生成本地命�
 ```
 
 更新目录需要 `curl` 和 `unzip`。已下载的规范也可以通过 `--input openapi.oas.json` 指定。自动测试使用临时密钥、本地数据和模拟 HTTP 响应，检查登录复用、命令映射、请求体、分页、文件传输与失败处理。
+
+## 许可证
+
+本项目的原创代码、文档和 Agent Skill 采用 [MIT 许可证](LICENSE)。

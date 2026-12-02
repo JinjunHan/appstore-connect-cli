@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { ApiError, execute } from '../lib/client.js';
+import { CliError, formatFailure } from '../lib/errors.js';
 
 const base = { path: '/v1/apps', token: async () => 'test-token' };
 const json = data => Response.json(data);
@@ -132,6 +133,205 @@ test('all saves merged JSON and refuses non-regular destinations', async t => {
   assert.equal(await readFile(output, 'utf8'), 'old content');
   await execute({ ...options, output });
   assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), { data: [] });
+});
+
+test('invalid mutation outputs fail before authentication and before sending a request', async t => {
+  const dir = await dirFor(t);
+  const link = join(dir, 'link');
+  await symlink(join(dir, 'missing'), link);
+  await assert.rejects(execute({
+    ...base, method: 'POST', output: '', token: assert.fail, fetchImpl: assert.fail,
+  }), { code: 'INVALID_ARGUMENT' });
+  const missing = join(dir, 'missing');
+  for (const output of [dir, link, join(missing, 'out'), missing + '/', missing + '/../.', missing + '/../out.json']) {
+    await assert.rejects(execute({
+      ...base, method: 'POST', output, token: assert.fail, fetchImpl: assert.fail,
+    }), cause => {
+      const { error } = formatFailure(cause);
+      assert.equal(error.code, 'FILE_ERROR');
+      assert.equal(error.remoteSucceeded, undefined);
+      return true;
+    });
+  }
+  assert.deepEqual(await readdir(dir), ['link']);
+});
+
+test('mutation stages the file in the resolved parent of a symlink followed by dot-dot', async t => {
+  const dir = await dirFor(t);
+  const realParent = join(dir, 'real');
+  const child = join(realParent, 'child');
+  const alias = join(dir, 'alias');
+  await mkdir(child, { recursive: true });
+  await symlink(child, alias);
+  const name = 'x'.repeat(250) + '.json';
+  const output = alias + '/../' + name;
+  const result = await execute({
+    ...base, method: 'POST', output, fetchImpl: async () => {
+      assert.equal((await readdir(realParent)).filter(name => name.endsWith('.tmp')).length, 1);
+      return json({ data: { id: 'example' } });
+    },
+  });
+  assert.equal(result.output, output);
+  assert.equal(JSON.parse(await readFile(join(realParent, name), 'utf8')).data.id, 'example');
+  assert.deepEqual((await readdir(dir)).sort(), ['alias', 'real']);
+});
+
+test('mutations stage a private sibling and publish the exact successful response', async t => {
+  const dir = await dirFor(t);
+  const output = join(dir, 'out');
+  const raw = '{ "data": { "id": "123" } }\n';
+  await writeFile(output, 'existing');
+  const saved = await execute({
+    ...base, method: 'POST', output, fetchImpl: async () => {
+      const staged = (await readdir(dir)).filter(name => name.endsWith('.tmp'));
+      assert.equal(staged.length, 1);
+      assert.equal((await stat(join(dir, staged[0]))).mode & 0o777, 0o600);
+      assert.equal(await readFile(output, 'utf8'), 'existing');
+      return new Response(raw, { status: 201, headers: { 'Content-Type': 'application/json' } });
+    },
+  });
+  assert.equal(saved.kind, 'file');
+  assert.equal(saved.status, 201);
+  assert.equal(await readFile(output, 'utf8'), raw);
+  await assert.rejects(execute({
+    ...base, method: 'POST', output, fetchImpl: async () => new Response(null, { status: 422 }),
+  }), cause => cause.status === 422 && cause.remoteSucceeded === undefined);
+  assert.equal(await readFile(output, 'utf8'), raw);
+  await execute({ ...base, method: 'DELETE', output, fetchImpl: async () => new Response(null, { status: 204 }) });
+  assert.equal((await stat(output)).size, 0);
+  assert.deepEqual(await readdir(dir), ['out']);
+});
+
+test('failed publication after a successful mutation returns a redacted non-retryable receipt', async t => {
+  const dir = await dirFor(t);
+  const output = join(dir, 'out');
+  let requests = 0;
+  await assert.rejects(execute({
+    ...base, method: 'POST', output, fetchImpl: async () => {
+      requests++;
+      // The destination changes after preflight, preventing the final atomic rename.
+      await mkdir(output);
+      return Response.json({ data: { id: 'created-id', attributes: { private: 'sensitive-body' } } }, { status: 201 });
+    },
+  }), cause => {
+    const { error, text, exitCode } = formatFailure(cause);
+    assert.equal(exitCode, 5);
+    assert.equal(error.code, 'FILE_ERROR');
+    assert.equal(error.remoteSucceeded, true);
+    assert.equal(error.status, 201);
+    assert.equal(error.resourceId, 'created-id');
+    assert.equal(error.retryable, false);
+    assert.doesNotMatch(text, /test-token|sensitive-body/);
+    return true;
+  });
+  assert.equal(requests, 1);
+  assert.ok((await stat(output)).isDirectory());
+  assert.deepEqual(await readdir(dir), ['out']);
+});
+
+test('losing the response body after mutation preserves the original file and successful status', async t => {
+  const dir = await dirFor(t);
+  const output = join(dir, 'out');
+  await writeFile(output, 'original');
+  await assert.rejects(execute({
+    ...base, method: 'PATCH', output, fetchImpl: async () => new Response(new ReadableStream({
+      start(controller) { controller.error(new Error('private network details')); },
+    }), { headers: { 'Content-Type': 'application/json' } }),
+  }), cause => {
+    const { error, text } = formatFailure(cause);
+    assert.equal(error.code, 'NETWORK_ERROR');
+    assert.equal(error.remoteSucceeded, true);
+    assert.equal(error.status, 200);
+    assert.equal(error.retryable, false);
+    assert.equal(error.resourceId, undefined);
+    assert.doesNotMatch(text, /private network details/);
+    return true;
+  });
+  assert.equal(await readFile(output, 'utf8'), 'original');
+  assert.deepEqual(await readdir(dir), ['out']);
+});
+
+test('default mutation output retains the successful status after body read and JSON parse failures', async () => {
+  for (const contentType of ['application/json', 'text/plain', 'application/octet-stream']) {
+    let sent = 0;
+    await assert.rejects(execute({
+      ...base, method: 'POST', fetchImpl: async () => {
+        sent++;
+        return new Response(new ReadableStream({
+          start(controller) { controller.error(new Error('private transport details')); },
+        }), { status: 201, headers: { 'Content-Type': contentType } });
+      },
+    }), cause => {
+      const { error, text, exitCode } = formatFailure(cause);
+      assert.equal(exitCode, 5);
+      assert.equal(error.code, 'NETWORK_ERROR');
+      assert.equal(error.status, 201);
+      assert.equal(error.remoteSucceeded, true);
+      assert.equal(error.retryable, false);
+      assert.doesNotMatch(text, /test-token|private transport details/);
+      return true;
+    });
+    assert.equal(sent, 1);
+  }
+  await assert.rejects(execute({
+    ...base, method: 'PATCH', fetchImpl: async () => new Response('invalid JSON', {
+      headers: { 'Content-Type': 'application/json' },
+    }),
+  }), { code: 'LOCAL_ERROR', status: 200, remoteSucceeded: true, retryable: false });
+});
+
+test('a lost mutation response before headers requires checking the remote outcome', async t => {
+  const dir = await dirFor(t);
+  for (const output of [undefined, join(dir, 'out')]) {
+    let sent = 0;
+    await assert.rejects(execute({
+      ...base, method: 'POST', output, fetchImpl: async () => {
+        sent++;
+        throw new Error('private transport details');
+      },
+    }), cause => {
+      const { error, text } = formatFailure(cause);
+      assert.equal(error.code, 'NETWORK_ERROR');
+      assert.equal(error.retryable, false);
+      assert.equal(error.remoteSucceeded, undefined);
+      assert.equal(error.status, undefined);
+      assert.doesNotMatch(text, /test-token|private transport details/);
+      return true;
+    });
+    assert.equal(sent, 1);
+  }
+  assert.deepEqual(await readdir(dir), []);
+  await assert.rejects(execute({ ...base, fetchImpl: async () => { throw new Error('offline'); } }), cause => {
+    assert.equal(formatFailure(cause).error.retryable, true);
+    return true;
+  });
+});
+
+test('cancels fetch, pending response bodies, and Retry-After before a second request', async () => {
+  for (const phase of ['fetch', 'success body', 'error body', 'retry']) {
+    const controller = new AbortController();
+    const reason = new CliError('LOCAL_ERROR', 'deadline expired');
+    let attempts = 0;
+    let bodyCancelled = false;
+    const promise = execute({
+      ...base, signal: controller.signal, fetchImpl: async (_url, { signal }) => {
+        assert.equal(signal, controller.signal);
+        attempts++;
+        setImmediate(() => controller.abort(reason));
+        if (phase === 'fetch') {
+          return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+        }
+        if (phase === 'retry') return new Response(null, { status: 429, headers: { 'Retry-After': '10' } });
+        const body = new ReadableStream({ cancel() { bodyCancelled = true; } });
+        return new Response(body, {
+          status: phase === 'error body' ? 500 : 200, headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    await assert.rejects(promise, cause => cause === reason);
+    assert.equal(attempts, 1);
+    if (phase.endsWith('body')) assert.equal(bodyCancelled, true);
+  }
 });
 
 test('surfaces Apple error detail, source and rate limit; retries only short explicit GET waits', async () => {

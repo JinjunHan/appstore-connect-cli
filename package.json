@@ -1,6 +1,6 @@
 {
   "name": "appstore-connect-cli",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "MIT",
   "description": "按功能使用 Apple App Store Connect API 的命令行工具",
   "type": "module",

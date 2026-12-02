@@ -40,10 +40,14 @@ JSON
 
 将示例标识和内容替换为用户指定值。用户要求预演时保留 `--dry-run` 或 `"dryRun":true`。用户已授权执行且目标明确时，在授权范围内执行真实请求。真实写入后以 Apple 响应或回读状态确认结果。首次执行需要本地保存的凭据。遇到缺少凭据时，让用户在自己的终端执行一次 `appstore-connect-cli login`，按提示输入 Key ID、Issuer ID 和 p8。后续调用自动复用。
 
+预演会将 Webhook 密钥、审核演示账号及密码显示为 `[REDACTED]`。Webhook 回调地址只显示协议、主机和端口。执行时复用原始输入文件或 stdin。
+
 ## 读取结果与恢复
 
 检查进程退出码。成功时 stdout 是一个紧凑 JSON 值，Apple 资源响应保留 `data`、`included` 和 `links` 等原始字段。获取文件用 `--output 路径` 或结构化输入的 `output`，例如 `sales download VENDOR_NUMBER YYYY-MM-DD --output sales.tsv.gz`。以命令成功和实际输出文件确认下载完成。
 
 失败时读取 stderr JSON 中的 `error.code` 和 `error.message`。退出码 2 表示参数错误，按 schema 修正。退出码 3 表示凭据或权限问题，4 表示其他 Apple HTTP 错误，可查 `error.status` 和 `error.errors`。退出码 5 表示网络、文件或本地执行失败，1 表示内部错误。读取请求遇到限流时遵守 `error.retryAfter`。
 
-写请求超时、连接断开或流程部分完成时，先按目标 ID、版本号或关联查询 Apple 端现状。上传错误若带 `error.reservationId` 和 `error.recovery`，按提示查已有预留。确认仍缺少变更后再继续。无法判定写入结果时报告已知状态，保留资源 ID 供复查。
+若 `error.remoteSucceeded` 为 `true`，Apple 已接受写请求。按 `error.resourceId` 或已有标识查询资源，单独处理响应读取、文件保存或上传指纹清理错误。在收到响应头前断开时，写入结果未知，应按目标 ID、版本号或关联回查 Apple 端现状。
+
+上传超时后，用 `error.recovery.statusCommand` 查询 `error.reservationId`。续传使用与首次上传内容相同的文件。已有分片但缺少本地指纹记录时，应创建新预留并完整上传。

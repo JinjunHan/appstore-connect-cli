@@ -4,6 +4,8 @@ import { generateKeyPairSync, randomUUID, verify } from 'node:crypto';
 import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { main } from '../lib/cli.js';
+import { execute } from '../lib/client.js';
 
 const moduleUrl = new URL('../lib/auth.js', import.meta.url).href;
 const issuer = randomUUID();
@@ -133,4 +135,42 @@ test('machine login and logout return safe account metadata and suppress prompts
   assert.equal(invalid.stderr.trimEnd().split('\n').length, 1);
   assert.doesNotMatch(invalid.stderr, /Key ID:|Issuer ID（|p8 密钥（/);
   assert.deepEqual(result(run('logout', '', true)), { loggedIn: false });
+});
+
+test('status verification and pagination pin credentials for one command across login and logout', async t => {
+  const {dir, run} = await sandbox(t);
+  const original = process.env.APPSTORE_CONNECT_CLI_CONFIG_DIR;
+  process.env.APPSTORE_CONNECT_CLI_CONFIG_DIR = dir;
+  t.after(() => {
+    if (original === undefined) delete process.env.APPSTORE_CONNECT_CLI_CONFIG_DIR;
+    else process.env.APPSTORE_CONNECT_CLI_CONFIG_DIR = original;
+  });
+  const log = t.mock.method(console, 'log', () => {});
+  const other = generateKeyPairSync('ec', {namedCurve:'prime256v1'});
+  const otherPem = other.privateKey.export({type:'pkcs8',format:'pem'});
+  const loginA = () => assert.equal(run('login', `${keyId}\n${issuer}\n${pem}`).status, 0);
+  const loginB = () => assert.equal(run('login', `EXAMPLE456\n\n${otherPem}`).status, 0);
+  function verifyToken(jwt, expectedId, publicKey) {
+    const [header, payload, sig] = jwt.split('.');
+    assert.equal(JSON.parse(Buffer.from(header, 'base64url')).kid, expectedId);
+    assert.ok(verify('sha256', Buffer.from(header + '.' + payload), {key:publicKey, dsaEncoding:'ieee-p1363'},
+      Buffer.from(sig, 'base64url')));
+  }
+  loginA();
+  await main(['status','--verify'], async ({token}) => {
+    loginB();
+    verifyToken(await token(), keyId, pair.publicKey);
+  });
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).keyId, keyId);
+
+  let pages = 0;
+  await main(['apps','list','--all'], options => execute({...options, fetchImpl: async (url, request) => {
+    verifyToken(request.headers.get('authorization').slice(7), 'EXAMPLE456', other.publicKey);
+    pages++;
+    if (pages === 1) assert.equal(run('logout').status, 0);
+    return Response.json({data:[{id:String(pages)}], links:pages === 1 ? {next:'/v1/apps?cursor=more'} : {}});
+  }}));
+  assert.equal(pages, 2);
+  await main(['status']);
+  assert.equal(JSON.parse(log.mock.calls.at(-1).arguments[0]).loggedIn, false);
 });

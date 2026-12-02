@@ -75,3 +75,35 @@ test('rejects malformed, ambiguous or unsupported structured requests', async ()
   ];
   for (const raw of invalid) await assert.rejects(readInvocation(raw), Error);
 });
+
+test('all body input sources reject JSON number overflow before serializing a write', async t => {
+  const dir = await mkdtemp(join(project, '.input-test-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const file = join(dir, 'body.json');
+  const body = '{"data":{"type":"gameCenterMatchmakingRules","id":"fixture","attributes":{"weight":1e400}}}';
+  const args = ['game-center-matchmaking-rules', 'update', 'fixture', '--body'];
+  await writeFile(file, body);
+  function preview(args, input) {
+    return spawnSync(process.execPath, ['bin/appstore-connect-cli.js', '--dry-run', ...args], {
+      cwd: project, encoding: 'utf8', input, env: {...process.env, APPSTORE_CONNECT_CLI_CONFIG_DIR: dir},
+    });
+  }
+  const doc = '{"operationId":"gameCenterMatchmakingRules_updateInstance","path":{"id":"fixture"},"body":' + body + '}';
+  for (const result of [
+    preview([...args, body]), preview([...args, '@' + file]), preview([...args, '-'], body),
+    preview(['run', '--input', '-'], doc),
+    preview(['app-clip-advanced-experiences', 'update', 'fixture', '--attr',
+      'place={"displayPoint":{"coordinates":{"latitude":-1e400}}}']),
+  ]) {
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.equal(JSON.parse(result.stderr).error.code, 'INVALID_ARGUMENT');
+    assert.match(JSON.parse(result.stderr).error.message, /数值/);
+  }
+  for (const [literal, expected] of [['1e2', 100], ['null', null]]) {
+    const result = preview([...args, body.replace('1e400', literal)]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).body.data.attributes.weight, expected);
+  }
+});

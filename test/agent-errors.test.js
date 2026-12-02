@@ -69,15 +69,17 @@ test('plaintext error bodies, PEM blocks, authorization values and token argumen
   }), cause => !formatFailure(cause).text.includes('unstructured secret'));
 });
 
-test('new uploads remain quiet in machine mode and return status and recovery commands on failure', async () => {
+test('new uploads remain quiet in machine mode and return status and recovery commands on failure', async t => {
+  const dir = await mkdtemp(join(import.meta.dirname, '.asc-upload-test-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
   const sample = fileURLToPath(import.meta.url);
   const size = (await stat(sample)).size;
   const read = (type, id, attributes) => ({ data: { data: { type, id, attributes } } });
-  const api = async ({ method }) => method === 'GET' ? read('appAssetLibraries', 'library')
+  const api = async ({ path }) => path === '/v1/apps/app/assetLibrary' ? read('appAssetLibraries', 'library')
     : read('appAssetLibraryImages', 'reservation', { state: 'AWAITING_UPLOAD', fileSize: size,
       uploadOperations: [{ url: 'https://storage.example/part?Signature=secret', method: 'PUT', offset: 0, length: size }] });
   await assert.rejects(runUpload('upload-image', ['app', sample], { machine: true }, api, {
-    log: assert.fail, fetchImpl: async () => new Response(null, { status: 503, headers: { 'Retry-After': '12' } }),
+    stateDir: dir, log: assert.fail, fetchImpl: async () => new Response(null, { status: 503, headers: { 'Retry-After': '12' } }),
   }), cause => {
     const failure = formatFailure(cause);
     assert.equal(failure.exitCode, 4);

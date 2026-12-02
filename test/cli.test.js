@@ -69,7 +69,9 @@ test('resource commands and structured input dispatch every official operation i
     const api = async request => {
       assert.equal(request.method, op.method, op.operationId);
       assert.equal(request.path, op.path.replace('{id}', id), op.operationId);
-      requests.push({...request, query:request.query.toString()});
+      const {token, ...options} = request;
+      assert.equal(typeof token, 'function');
+      requests.push({...options, query:request.query.toString()});
       return {kind:'json', data:{}};
     };
     await main(args, api);
@@ -99,6 +101,15 @@ test('offline discovery, typed attributes, queries, templates, and dry runs use 
   assert.match(run(['versions','create','app-1','bogus','1.0','--dry-run']).stderr, /platform/);
   assert.match(run(['apps','get','..','--dry-run']).stderr, /ID 无效/);
   assert.match(run(['logout','--dry-run']).stderr, /不支持/);
+  for (const args of [
+    ['webhooks','update','hook','--attr','enabled=false'],
+    ['analytics','download','segment'],
+  ]) {
+    const invalidOutput = run([...args, '--output','missing/', '--dry-run']);
+    assert.equal(invalidOutput.status, 5);
+    assert.equal(JSON.parse(invalidOutput.stderr).error.code, 'FILE_ERROR');
+    assert.equal(invalidOutput.stdout, '');
+  }
 });
 
 test('login, authenticated API, paginated output, errors, and logout work across CLI processes', async t => {
@@ -201,4 +212,72 @@ test('204 and text responses can be parsed without inspecting terminal or header
     ({kind:'text',status:200,contentType:'text/csv',data:'price,region\n1,US\n'}));
   value = JSON.parse(out.mock.calls.at(-1).arguments[0]);
   assert.deepEqual(value, {kind:'text',status:200,contentType:'text/csv',data:'price,region\n1,US\n'});
+});
+
+test('only previews redact credentials from attributes, body files and structured stdin', async t => {
+  const {dir, ok} = await cli(t);
+  const secret = 'fixture-webhook-secret';
+  const password = 'fixture-review-password';
+  const callback = 'https://fixture-user:fixture-pass@example.com:8443/hooks/fixture-path?code=fixture-code#fixture-fragment';
+  const webhook = ['webhooks','update','hook','--attr','secret=' + secret, '--attr','name=Release','--attr','url=' + callback];
+  const preview = JSON.parse(ok([...webhook, '--dry-run']));
+  const attrs = preview.body.data.attributes;
+  assert.equal(attrs.secret, '[REDACTED]');
+  assert.equal(attrs.name, 'Release');
+  assert.equal(attrs.url, 'https://example.com:8443');
+  assert.match(preview.url, /\/v1\/webhooks\/hook$/);
+
+  const body = {data:{type:'appStoreReviewDetails', id:'review', attributes:{
+    demoAccountName:'fixture-user', demoAccountPassword:password, notes:'Testing login',
+  }}};
+  const file = join(dir, 'review.json');
+  await writeFile(file, JSON.stringify(body));
+  const review = ['app-store-review-details','update','review','--body','@' + file];
+  const doc = {operationId:'appStoreReviewDetails_updateInstance', path:{id:'review'}, body};
+  for (const raw of [ok([...review, '--dry-run']), ok(['run','--dry-run','--input','-'], {input:JSON.stringify(doc)})]) {
+    assert.ok(!raw.includes(password));
+    assert.ok(!raw.includes('fixture-user'));
+    assert.deepEqual(JSON.parse(raw).body.data.attributes,
+      {demoAccountName:'[REDACTED]', demoAccountPassword:'[REDACTED]', notes:'Testing login'});
+  }
+  t.mock.method(console, 'log', () => {});
+  const sent = [];
+  const api = async request => {
+    sent.push(request.body);
+    return {kind:'empty',status:204};
+  };
+  await main(webhook, api);
+  await main(review, api);
+  assert.equal(sent[0].data.attributes.secret, secret);
+  assert.equal(sent[0].data.attributes.url, callback);
+  assert.deepEqual(sent[1], body);
+});
+
+test('both webhook resources preview only the callback origin and send the original request', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const callback = 'https://sample:pass@example.test:8443/hooks/fixture-path?code=fixture-code#fixture-fragment';
+  const simulatedApi = async request => {
+    const field = request.body.data.type === 'webhooks' ? 'url' : 'endpointUrl';
+    assert.equal(request.body.data.attributes[field], callback);
+    return {kind:'empty', status:204};
+  };
+  const offline = () => assert.fail('a preview must not make a request');
+  for (const op of operations.filter(op => ['webhooks','marketplace-webhooks'].includes(op.resource) && op.requestBody)) {
+    const field = op.resource === 'webhooks' ? 'url' : 'endpointUrl';
+    const body = bodyTemplate(op, {id:'fixture'});
+    body.data.attributes = {...body.data.attributes, [field]:callback};
+    const input = {operationId:op.operationId, body};
+    if (op.path.includes('{id}')) input.path = {id:'fixture'};
+    const args = ['run', '--input', JSON.stringify(input)];
+    await main([...args, '--dry-run'], offline);
+    const raw = logs.mock.calls.at(-1).arguments[0];
+    assert.doesNotMatch(raw, /fixture-path|fixture-code|fixture-fragment|sample:pass/);
+    assert.equal(JSON.parse(raw).body.data.attributes[field], 'https://example.test:8443');
+    await main(args, simulatedApi);
+  }
+  await main(['marketplace-webhooks','update','fixture','--attr','endpointUrl=invalid-fixture','--dry-run'], offline);
+  assert.equal(JSON.parse(logs.mock.calls.at(-1).arguments[0]).body.data.attributes.endpointUrl, '[REDACTED]');
+  const marketing = 'https://example.test/product?lang=en';
+  await main(['app-store-version-localizations','update','fixture','--attr', 'marketingUrl=' + marketing, '--dry-run'], offline);
+  assert.equal(JSON.parse(logs.mock.calls.at(-1).arguments[0]).body.data.attributes.marketingUrl, marketing);
 });

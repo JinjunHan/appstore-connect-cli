@@ -25,16 +25,16 @@
 需要 Node.js 22 或更高版本。下列命令从 GitHub Release 安装 CLI 和随包的 Agent Skill。运行时只使用 Node.js 内置模块。
 
 ```sh
-npm install --global https://github.com/JinjunHan/appstore-connect-cli/releases/download/v1.0.0/appstore-connect-cli-1.0.0.tgz
+npm install --global https://github.com/JinjunHan/appstore-connect-cli/releases/download/v1.0.1/appstore-connect-cli-1.0.1.tgz
 appstore-connect-cli --version
 appstore-connect-cli login
 ```
 
-从源码安装可在仓库根目录运行 `npm install --global .`。[下载 v1.0.0 安装包和 SHA-256 校验文件](https://github.com/JinjunHan/appstore-connect-cli/releases/tag/v1.0.0)。
+从源码安装可在仓库根目录运行 `npm install --global .`。[下载 v1.0.1 安装包和 SHA-256 校验文件](https://github.com/JinjunHan/appstore-connect-cli/releases/tag/v1.0.1)。
 
 登录会依次提示输入 **Key ID**、**Issuer ID**、**p8 密钥**。第三项可直接输入苹果下载的 `.p8` 文件路径，也可以粘贴包含首尾标记的完整 PEM，以回车结束。个人 API 密钥在 Issuer ID 处直接回车。钥匙可在 App Store Connect 的「用户和访问」中创建。[苹果密钥创建指南](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api)
 
-macOS 默认把凭据保存在登录钥匙串。Linux 使用当前用户的配置目录，目录权限为 `0700`、凭据文件为 `0600`；Windows 可通过 WSL 使用 Linux 版本。工具保存密钥内容，之后可以移动原始 p8 文件。每次 API 调用自动签发十分钟有效的 ES256 JWT。需要独立配置时，可以将 `APPSTORE_CONNECT_CLI_CONFIG_DIR` 指向专用目录；设置后会改用该目录下的权限文件。[苹果 JWT 说明](https://developer.apple.com/documentation/appstoreconnectapi/generating-tokens-for-api-requests)
+macOS 默认把凭据保存在登录钥匙串。Linux 使用当前用户的配置目录，目录权限为 `0700`、凭据文件为 `0600`。Windows 可通过 WSL 使用 Linux 版本。工具保存密钥内容，之后可以移动原始 p8 文件。每条命令在首次需要认证时读取一次凭据，后续翻页、上传和验证都使用同一身份签发十分钟有效的 ES256 JWT。切换登录账号后，新命令使用新账号。需要独立配置时，可以将 `APPSTORE_CONNECT_CLI_CONFIG_DIR` 指向专用目录，凭据将保存到该目录下的权限文件。[苹果 JWT 说明](https://developer.apple.com/documentation/appstoreconnectapi/generating-tokens-for-api-requests)
 
 ```sh
 appstore-connect-cli status            # 查看当前保存的 Key ID 等信息
@@ -72,6 +72,8 @@ JSON
 ```
 
 外层 `--dry-run` 始终强制预演，包括输入对象显式指定 `"dryRun":false` 时。真实写请求遇到连接中断，应根据资源 ID 或查询条件核对 Apple 当前状态，再决定是否重试。
+
+Apple 已返回 2xx 后，若 CLI 读取响应正文或保存文件失败，stderr 会保留 HTTP 状态，并返回 `error.remoteSucceeded: true` 和 `error.retryable: false`。此时应查询已写入的资源。若回执含 `error.resourceId`，可直接用它查询。写请求使用 `--output` 时，CLI 会在发送前检查目标并创建临时文件，输出路径应包含文件名。
 
 ### 配套 Skill
 
@@ -126,7 +128,7 @@ appstore-connect-cli review submit SUBMISSION_ID
 appstore-connect-cli versions release VERSION_ID
 ```
 
-`--dry-run` 显示实际方法、目标 URL 和请求体。去掉它即可执行该命令。创建审核记录后，从响应中取得 `SUBMISSION_ID`，添加版本，再提交。最后的发布命令适用于已通过审核且等待手动发布的版本。
+`--dry-run` 显示方法、目标 URL 和请求体。Webhook 的 `secret`、审核演示账号和密码等凭据字段显示为 `[REDACTED]`。Webhook 和 Marketplace Webhook 的回调地址只显示协议、主机和端口。执行时使用原始输入。创建审核记录后，从响应中取得 `SUBMISSION_ID`，添加版本，再提交。最后的发布命令适用于已通过审核且等待手动发布的版本。
 
 **上传截图或预览视频**
 
@@ -136,7 +138,9 @@ appstore-connect-cli assets upload-image APP_ID './iPhone screenshot.png' --name
 appstore-connect-cli assets upload-video APP_ID './preview.mov' --wait
 ```
 
-素材命令查询 App 的素材库、创建文件预留、按指定范围上传并提交。默认类别为 `APP_SCREENSHOTS_AND_PREVIEWS`，可以通过 `--category CREATIVE_ASSETS` 切换。加 `--wait` 等待苹果处理结果。素材上传后可用 `app-asset-library-placements` 管理展示位置。对于已有的文件预留，可运行 `appstore-connect-cli uploads send RESOURCE RESERVATION_ID FILE` 继续传送并提交，如 `uploads send build-upload-files FILE_ID ./App.ipa`。[苹果素材库上传指南](https://developer.apple.com/documentation/appstoreconnectapi/uploading-and-managing-image-assets) · [构建上传接口](https://developer.apple.com/documentation/appstoreconnectapi/build-uploads)
+素材命令查询 App 的素材库、创建文件预留、按指定范围上传并提交。默认类别为 `APP_SCREENSHOTS_AND_PREVIEWS`，可以通过 `--category CREATIVE_ASSETS` 切换。加 `--wait` 可在提交后最多等待十分钟。查询已经提交的预留时，首次状态查询和后续轮询共用这十分钟。超时后可用回执中的预留 ID 查询处理结果。素材上传后可用 `app-asset-library-placements` 管理展示位置。[苹果素材库上传指南](https://developer.apple.com/documentation/appstoreconnectapi/uploading-and-managing-image-assets)
+
+已有预留可用 `appstore-connect-cli uploads send RESOURCE RESERVATION_ID FILE` 续传，例如 `uploads send build-upload-files FILE_ID ./App.ipa`。同一台电脑、同一系统用户下，多个进程操作同一预留时会依次查询状态，后到的进程会跳过已完成的上传。CLI 在首次传送前记录文件的 SHA-256，续传时比对内容，提交成功后清除记录。换机或从旧版升级后，若预留已有分片且本机缺少原文件记录，需要创建新预留并完整上传。尚未传过任何分片的预留可直接使用。[构建上传接口](https://developer.apple.com/documentation/appstoreconnectapi/build-uploads)
 
 **下载报表和查看评论**
 

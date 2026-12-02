@@ -2,6 +2,24 @@
 
 在终端管理 App、版本、TestFlight、审核、内购、订阅、签名资源和报表。命令目录依据苹果 2026 年 11 月 18 日发布的 App Store Connect API **4.6.1** 生成，覆盖 **18 个功能分组、210 个资源、1,032 条路径、1,342 个操作**。所有命令的帮助和请求体模板都可离线查看。[苹果版本公告](https://developer.apple.com/news/releases/release-20261118b/) · [API 能力概览](https://developer.apple.com/app-store-connect/api/) · [官方 OpenAPI 规范](https://developer.apple.com/sample-code/app-store-connect/app-store-connect-openapi-specification.zip)
 
+## 让 AI 自动安装
+
+把下面整段复制给 Codex、Claude Code 或 Cursor 等能操作终端的 AI。
+
+```text
+请直接在这台电脑上安装 appstore-connect-cli 和配套 Agent Skill。
+
+1. 在 macOS、Linux 或 Windows 的 WSL 中，确认 Node.js 为 22 或更高版本，且 npm 可用。
+2. 打开 https://github.com/JinjunHan/appstore-connect-cli/releases/latest，
+   从同一正式版本下载 appstore-connect-cli-<版本号>.tgz 和 SHA256SUMS 到临时目录。
+   核对安装包的 SHA-256；匹配后，用 npm install --global 安装刚校验过的本地 .tgz 文件。
+3. 运行 appstore-connect-cli --version，核对版本号；再运行 appstore-connect-cli skills install，
+   确认注册结果为 installed 或 current。如果出现 conflict，请保留已有 Skill 并告诉我冲突位置。
+4. 运行 appstore-connect-cli apps list --limit 1 --dry-run，确认返回的 JSON 中 dryRun 为 true。
+   最后告诉我安装的版本、Skill 注册结果和预演结果。首次登录由我自己在终端运行
+   appstore-connect-cli login 并输入密钥。
+```
+
 ## 安装与登录
 
 需要 Node.js 22 或更高版本。下列命令从 GitHub Release 安装 CLI 和随包的 Agent Skill。运行时只使用 Node.js 内置模块。
